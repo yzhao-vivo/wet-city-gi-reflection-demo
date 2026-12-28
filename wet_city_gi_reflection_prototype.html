@@ -464,8 +464,8 @@
       0: {
         name: "Baseline A: Stock UE 5.6 Global SDF (DF=2)",
         short: "Stock Global SDF",
-        summary: "UE 5.6 RayTraceGlobalDistanceField: marches Paged 3D Global SDF (Coarse Mip3D -> PageTable -> CoverageAtlas -> 128x64x128 1.5m / 192x96x192m R8 Narrow-Band BrickAtlas), 6-tap 3D SDF normal gradient, and multi-card Surface Cache.",
-        structures: "Demo: Mip3D (32x16x32) + PageTable (RG32UI) + Brick+Cov (128x64x128, 1.5m, 192x96x192m) | UE 5.6: 4 Clipmaps (64+ MB VRAM), 3-4 3D fetches/step.",
+        summary: "UE 5.6 RayTraceGlobalDistanceField: marches Paged 3D Global SDF (Coarse Mip3D -> PageTable -> CoverageAtlas -> 128x64x128 2.0m / 256x128x256m R8 Narrow-Band BrickAtlas), 6-tap 3D SDF normal gradient, and multi-card Surface Cache.",
+        structures: "Demo: Mip3D (32x16x32) + PageTable (RG32UI) + Brick+Cov (128x64x128, 2.0m, 256x128x256m) | UE 5.6: 4 Clipmaps (64+ MB VRAM), 3-4 3D fetches/step.",
         pipeline: "UE 5.6 DF=2: Half-Res GenerateRays -> Half-Res TraceScreen -> Compact -> Half-Res TraceVoxels (6.30ms) -> Full-Res Resolve+Temporal+Spatial (2.80ms).",
         risk: "6-tap paged 3D SDF normal + 2-axis Surface Cache + 9-tap spatial filter. Grazing street rays stall at 0.6-2.5m steps near roads/walls (14.81 dB PSNR).",
         baseTraceHi: 6.30, baseFiltHi: 2.80, baseCache: 0.00,
@@ -475,7 +475,7 @@
         name: "Baseline B: Fixed DF=2 Opt. Global SDF (Branch)",
         short: "Fixed Opt. SDF",
         summary: "opt/lumen-reflections-swrt-city RayTraceGlobalDistanceFieldFast: VGPR-cached 8^3 PageTableCoord (skips Mip & PageTable inside bricks), over-relaxed step, glossy coverage skip, rcMax RadianceCache clip + 4-tap normal (100% of DF=2 rays).",
-        structures: "Demo: Same 128x64x128 (1.5m, 192x96x192m) Paged SDF + VGPR Brick Cache | UE 5.6: 64+ MB Paged Clipmaps + 4096-ray 128-bin sort.",
+        structures: "Demo: Same 128x64x128 (2.0m, 256x128x256m) Paged SDF + VGPR Brick Cache | UE 5.6: 64+ MB Paged Clipmaps + 4096-ray 128-bin sort.",
         pipeline: "UE 5.6 DF=2: Half-Res TraceVoxels (3.60ms, 100% rays) + Full-Res Resolve/Temporal/Spatial 5-Tap (2.49ms = 6.14ms total).",
         risk: "100% fixed DF=2 tracing rate on rough & distant road tiles. Reference baseline for VTR speedup, PSNR & speckle-noise evaluation.",
         baseTraceHi: 3.60, baseFiltHi: 2.49, baseCache: 0.06,
@@ -485,7 +485,7 @@
         name: "VTR + Noise Fix (Opt. Global SDF — Zero-Overhead)",
         short: "VTR + Noise Fix",
         summary: "Exact UE 5.6 Adaptive / Variable Tracing Rate (2x2 -> 4x2 -> 4x4 -> 8x4 at DF=2) with closed-form 5-op GF(2) inverse active-slot snap (5/5 valid resolve taps, 0 extra fetches), rough-VTR GGX tail trim + footprint mip bias, and VTR-compensated YCoCg temporal clamp [6.25..22 frames].",
-        structures: "Demo: Identical 128x64x128 (1.5m, 192x96x192m) Paged SDF + Decoupled 4x2-aligned Raw Trace Buffer (gl.NEAREST) | 0 extra VRAM.",
+        structures: "Demo: Identical 128x64x128 (2.0m, 256x128x256m) Paged SDF + Decoupled 4x2-aligned Raw Trace Buffer (gl.NEAREST) | 0 extra VRAM.",
         pipeline: "Equal DF=2: VTR TraceVoxels (early-return skipped slots -> ~40-75% fewer rays!) -> Full-Res GF(2) 5-Tap Resolve + VTR Temporal -> 5-Tap Spatial.",
         risk: "Zero extra denoiser taps vs Fixed DF=2! Restores ValidTaps from ~1/5 to 5/5 & prevents high-roughness speckle boiling. Switch View to VTR Heatmap to inspect 4x2/4x4/8x4 lattice.",
         baseTraceHi: 1.65, baseFiltHi: 2.49, baseCache: 0.06,
@@ -495,7 +495,7 @@
         name: "VTR Raw (Commit 8a9e39fc6 Uncompensated)",
         short: "VTR Raw (Naive)",
         summary: "Same Pass 2 VTR ray skipping as VTR + Noise Fix (2x2 -> 4x2 -> 4x4 -> 8x4), but uses stock un-snapped ±1 resolve offsets (often hitting skipped alpha=0 slots!) and fixed alpha=0.16 / tight YCoCg temporal clamp.",
-        structures: "Demo: Identical 128x64x128 (1.5m, 192x96x192m) Paged SDF + Raw Trace Buffer | Demonstrates high-roughness ray starvation.",
+        structures: "Demo: Identical 128x64x128 (2.0m, 256x128x256m) Paged SDF + Raw Trace Buffer | Demonstrates high-roughness ray starvation.",
         pipeline: "Equal DF=2: VTR TraceVoxels -> Naive Un-snapped 5-Tap Resolve (starved at Tier 2/3) -> Fixed Temporal (gamma=1.05) -> 5-Tap Spatial.",
         risk: "At roughness 0.22-0.38, un-snapped neighbor taps miss active rays and tight temporal clamp resets noisy hits -> visible speckle boiling vs Fixed DF=2 & VTR + Fix!",
         baseTraceHi: 1.65, baseFiltHi: 2.49, baseCache: 0.06,
@@ -504,8 +504,8 @@
       1: {
         name: "Cand 1: Bitmask-DDA + ReSTIR (GRIS) + SHaRC",
         short: "Bitmask+ReSTIR+SHaRC",
-        summary: "Replaces Paged 3D Global SDF with an L2-resident 32x16x32 RGBA32UI (24m -> 12m -> 6m -> 1.5m) Hierarchical Bitmask-DDA (0 trilinear 3D SDF reads, 0 grazing stalls!), SHaRC world cache, and temporal ReSTIR.",
-        structures: "Demo: 256 KB RGBA32UI Bitmask (128x64x128 = 1.5m, 192x96x192m exact parity with SDF!) | UE 5.6: 1.55 MB L2 uint64 Bitmask + 3.1 MB SHaRC Hash.",
+        summary: "Replaces Paged 3D Global SDF with an L2-resident 32x16x32 RGBA32UI (32m -> 16m -> 8m -> 2.0m) Hierarchical Bitmask-DDA (0 trilinear 3D SDF reads, 0 grazing stalls!), SHaRC world cache, and temporal ReSTIR.",
+        structures: "Demo: 256 KB RGBA32UI Bitmask (128x64x128 = 2.0m, 256x128x256m exact parity with SDF!) | UE 5.6: 1.55 MB L2 uint64 Bitmask + 3.1 MB SHaRC Hash.",
         pipeline: "Equal DF=2 (or DF=1): Half-Res Bitmask-DDA Trace (1.18ms = 3.05x faster than Opt SDF Trace!) + Temporal GRIS + Identical 5-Tap Upsample.",
         risk: "0-tap analytical DDA slab hit (no 4/6-tap SDF normal!) + identical alpha=0.16 & 5-tap resolve as Opt. SDF. +1.22 dB higher PSNR (16.21 dB) & 2.15x-2.92x faster!",
         baseTraceHi: 1.18, baseFiltHi: 0.68, baseCache: 0.24,
@@ -514,8 +514,8 @@
       2: {
         name: "Cand 2: Dual Bitmask-DDA + Clipmap Aniso VCT",
         short: "Dual Bitmask+AVCT",
-        summary: "100% deterministic, ZERO spatial/temporal denoiser! Glossy & mirror rays (r < 0.24, incl. 0.15) trace 24m/12m/6m/1.5m Bitmask-DDA + 3D Mip-Cone prefiltering; rough rays march 6-mip 128x64x128 3D Voxel Cones.",
-        structures: "Demo: 256 KB RGBA32UI Bitmask + 6-Mip 128x64x128 (1.5m, 192x96x192m) Voxel Radiance | UE 5.6: 1.55 MB Bitmask + Toroidal 6-Face Aniso Clipmaps.",
+        summary: "100% deterministic, ZERO spatial/temporal denoiser! Glossy & mirror rays (r < 0.24, incl. 0.15) trace 32m/16m/8m/2.0m Bitmask-DDA + 3D Mip-Cone prefiltering; rough rays march 6-mip 128x64x128 3D Voxel Cones.",
+        structures: "Demo: 256 KB RGBA32UI Bitmask + 6-Mip 128x64x128 (2.0m, 256x128x256m) Voxel Radiance | UE 5.6: 1.55 MB Bitmask + Toroidal 6-Face Aniso Clipmaps.",
         pipeline: "Equal DF=2 (or DF=1): Half-Res Dual Bitmask/Cone Trace (1.37ms) -> Direct 1-Tap Bilinear Composite (0.00ms Denoiser, alpha=1.0 zero lag!).",
         risk: "Continuous 3D mip-cone blur at r=0.15, highest SSIM (0.604 vs 0.568 SDF), ZERO Monte Carlo noise, and ZERO moving-car ghosting (2.12 ms).",
         baseTraceHi: 1.37, baseFiltHi: 0.27, baseCache: 0.48,
@@ -902,18 +902,18 @@
         const minX = sceneBuf[r0], minZ = sceneBuf[r0 + 2];
         const maxX = sceneBuf[r1], maxZ = sceneBuf[r1 + 2];
 
-        const tx0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minX - 0.8 - CITY_GRID_MIN) / CITY_CELL_SZ)));
-        const tx1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxX + 0.8 - CITY_GRID_MIN) / CITY_CELL_SZ)));
-        const tz0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minZ - 0.8 - CITY_GRID_MIN) / CITY_CELL_SZ)));
-        const tz1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxZ + 0.8 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const tx0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minX - 1.2 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const tx1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxX + 1.2 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const tz0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minZ - 1.2 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const tz1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxZ + 1.2 - CITY_GRID_MIN) / CITY_CELL_SZ)));
         for (let gz = tz0; gz <= tz1; gz++) {
           for (let gx = tx0; gx <= tx1; gx++) tightBuckets[gz * CITY_GRID_RES + gx].push(i);
         }
 
-        const sx0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minX - 27.5 - CITY_GRID_MIN) / CITY_CELL_SZ)));
-        const sx1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxX + 27.5 - CITY_GRID_MIN) / CITY_CELL_SZ)));
-        const sz0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minZ - 27.5 - CITY_GRID_MIN) / CITY_CELL_SZ)));
-        const sz1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxZ + 27.5 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const sx0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minX - 37.0 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const sx1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxX + 37.0 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const sz0 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((minZ - 37.0 - CITY_GRID_MIN) / CITY_CELL_SZ)));
+        const sz1 = Math.max(0, Math.min(CITY_GRID_RES - 1, Math.floor((maxZ + 37.0 - CITY_GRID_MIN) / CITY_CELL_SZ)));
         for (let gz = sz0; gz <= sz1; gz++) {
           for (let gx = sx0; gx <= sx1; gx++) sdfBuckets[gz * CITY_GRID_RES + gx].push(i);
         }
@@ -986,14 +986,14 @@
 
     const float PI = 3.14159265359;
     const float TAN_HALF_FOV = 0.43481237;
-    // Shared 192m x 96m x 192m 3D Acceleration Domain (1.5m isotropic cubic voxels; bIdx.y=0 holds y<=0.375m ground!)
-    const float VOX_SZ   = 1.5;
-    const float BRICK_SZ = 6.0;
-    const vec3 VOL_MIN   = vec3(-96.0, -5.625, -96.0);
-    const vec3 VOL_SIZE  = vec3(192.0, 96.0, 192.0);
-    // 8 x 8 Octahedral Light-Field Probe Cage covering [-77..+77] in X & Z at Y = 3.4m
-    const vec3 PROBE_MIN   = vec3(-77.0, 3.4, -77.0);
-    const float PROBE_STEP = 22.0;
+    // Shared 256m x 128m x 256m 3D Acceleration Domain (2.0m isotropic cubic voxels; bIdx.y=0 holds y<=0.40m ground!)
+    const float VOX_SZ   = 2.0;
+    const float BRICK_SZ = 8.0;
+    const vec3 VOL_MIN   = vec3(-128.0, -7.6, -128.0);
+    const vec3 VOL_SIZE  = vec3(256.0, 128.0, 256.0);
+    // 8 x 8 Octahedral Light-Field Probe Cage covering [-98..+98] in X & Z at Y = 3.4m
+    const vec3 PROBE_MIN   = vec3(-98.0, 3.4, -98.0);
+    const float PROBE_STEP = 28.0;
 
     uniform float uTime;
     uniform float uWetness;
@@ -1611,14 +1611,16 @@
       vec4 r0 = texelFetch(uSceneTex, ivec2(i, 0), 0);
       vec4 r1 = texelFetch(uSceneTex, ivec2(i, 1), 0);
       int mType = int(r0.w + 0.5);
-      // Keep road & sidewalk slabs (mType <= 2) strictly inside bIdx.y == 0 (y <= 0.375m) so street air bricks are 100% empty!
-      vec3 dilLo = vec3(0.78);
-      vec3 dilHi = (mType <= 2) ? vec3(0.78, 0.02, 0.78) : vec3(0.78);
+      vec3 span = r1.xyz - r0.xyz;
+      if (mType == 3 && min(span.x, span.z) < 0.6 && span.y < 8.5) return;
+      // Keep road & sidewalk slabs (mType <= 2) strictly inside bIdx.y == 0 (y <= 0.40m) so street air bricks are 100% empty!
+      vec3 dilLo = vec3(1.05);
+      vec3 dilHi = (mType <= 2) ? vec3(1.05, 0.02, 1.05) : vec3(1.05);
       if (all(greaterThanEqual(wp, r0.xyz - dilLo)) && all(lessThanEqual(wp, r1.xyz + dilHi))) {
         vec3 c = 0.5 * (r0.xyz + r1.xyz);
         vec3 he = 0.5 * (r1.xyz - r0.xyz);
         vec3 distToFace = abs(abs(wp - c) - he);
-        if (min(min(distToFace.x, distToFace.y), distToFace.z) < 1.85) {
+        if (min(min(distToFace.x, distToFace.y), distToFace.z) < 2.8) {
           hitBox = i;
         }
       }
@@ -1650,10 +1652,10 @@
       h.t = 1.0; h.matType = 0; h.n = vec3(0.0, 1.0, 0.0); h.albedo = vec3(0.0); h.emit = vec3(0.0); h.rough = 0.5; h.metal = 0.0;
 
       int hitCyl = 0;
-      if (dCyl1 < 1.15 && wp.y >= 10.6 && wp.y <= 44.3) hitCyl = 1;
-      else if (dCyl2 < 1.15 && wp.y >= 10.2 && wp.y <= 42.3) hitCyl = 2;
-      else if (dCyl3 < 1.15 && wp.y >= 10.5 && wp.y <= 46.3) hitCyl = 3;
-      else if (dCyl4 < 1.15 && wp.y >= 9.9 && wp.y <= 39.8) hitCyl = 4;
+      if (dCyl1 < 1.45 && wp.y >= 10.6 && wp.y <= 44.3) hitCyl = 1;
+      else if (dCyl2 < 1.45 && wp.y >= 10.2 && wp.y <= 42.3) hitCyl = 2;
+      else if (dCyl3 < 1.45 && wp.y >= 10.5 && wp.y <= 46.3) hitCyl = 3;
+      else if (dCyl4 < 1.45 && wp.y >= 9.9 && wp.y <= 39.8) hitCyl = 4;
 
       if (hitCyl > 0) {
         shadeCylinder(hitCyl, wp, h);
@@ -1755,8 +1757,8 @@
       outMask = uvec4(selfMask.x, selfMask.y, empty8, empty16);
     }`;
 
-    // Baker 3A: 128 x 64 x 128 (1.5m = exact parity with Bitmask-DDA!) Global SDF Narrow-Band Brick + Coverage Atlas
-    // (.r = narrow-band [-4.5m, +6.3m] GlobalDistanceFieldPageAtlasTexture, .g = CoverageAtlas, .b = coarse [-9m, +27m])
+    // Baker 3A: 128 x 64 x 128 (2.0m = exact parity with Bitmask-DDA!) Global SDF Narrow-Band Brick + Coverage Atlas
+    // (.r = narrow-band [-6.0m, +8.4m] GlobalDistanceFieldPageAtlasTexture, .g = CoverageAtlas, .b = coarse [-12m, +36m])
     const fsBakeSDFBrickSource = `#version 300 es
     ${glslWorldHeader}
     uniform sampler2D uSceneTex;
@@ -1789,18 +1791,20 @@
     void evalBoxSDF(int i, vec3 wp, inout float minD, inout float nearCov) {
       vec4 r0 = texelFetch(uSceneTex, ivec2(i, 0), 0);
       vec4 r1 = texelFetch(uSceneTex, ivec2(i, 1), 0);
+      int mt = int(r0.w + 0.5);
+      vec3 span = r1.xyz - r0.xyz;
+      if (mt == 3 && min(span.x, span.z) < 0.6 && span.y < 8.5) return;
       float d = sdBox(wp, r0.xyz, r1.xyz);
       if (d < minD) {
         minD = d;
-        int mt = int(r0.w + 0.5);
-        nearCov = (mt == 16 || mt == 5 || mt == 3 || mt == 4) ? 0.45 : 1.0;
+        nearCov = (mt == 4 && span.y < 1.0) ? 0.22 : ((mt == 16 || mt == 5 || mt == 3) ? 0.45 : 1.0);
       }
     }
 
     void main() {
       ivec2 xy = ivec2(gl_FragCoord.xy);
       vec3 wp = VOL_MIN + (vec3(float(xy.x), float(xy.y), float(uSdfZ)) + 0.5) * VOX_SZ;
-      float minD = 32.0;
+      float minD = 42.0;
       float nearCov = 1.0;
 
       for (int i = 0; i < uNumGlobalBoxes; i++) {
@@ -1824,8 +1828,8 @@
       float dc4 = sdCyl(wp, vec2(-20.4, -20.4), 5.60, 10.20, 39.5);
       if (dc4 < minD) { minD = dc4; nearCov = 1.0; }
 
-      float narrowEnc = clamp((minD + 4.5) / 10.8, 0.0, 1.0);
-      float coarseEnc = clamp((minD + 9.0) / 36.0, 0.0, 1.0);
+      float narrowEnc = clamp((minD + 6.0) / 14.4, 0.0, 1.0);
+      float coarseEnc = clamp((minD + 12.0) / 48.0, 0.0, 1.0);
       fragColor = vec4(narrowEnc, nearCov, coarseEnc, 1.0);
     }`;
 
@@ -2140,7 +2144,7 @@
     // PASS 2 (Equal DF=2 or DF=1, 4x2-block aligned):
     // Pure raw per-frame ray tracing into fboTraceRaw (gl.NEAREST, NO temporal!)
     //   - Mode 0: 54-step Paged 3D Global SDF + 6-tap normal
-    //   - Mode 6: 26-step VGPR-brick-cached Paged SDF (Fixed 100% of DF=2 rays)
+    //   - Mode 6: 48-step Mip-gated VGPR-brick-cached Paged SDF (Fixed 100% of DF=2 rays)
     //   - Mode 7: VTR + Noise Fix (early-return skipped slots + R2/blue-noise GGX tail trim + mip bias)
     //   - Mode 8: VTR Raw (identical early-return skipped slots, stock PCG, no mip bias)
     //   - Mode 1: RGBA32UI Hierarchical Bitmask-DDA + SHaRC
@@ -2299,33 +2303,34 @@
     }
 
     // -------------------------------------------------------------------------
-    // Kernel A: UE 5.6 Paged 3D Global SDF Sphere Tracing (128x64x128 = 1.5m, 192x96x192m Parity!)
+    // Kernel A: UE 5.6 Paged 3D Global SDF Sphere Tracing (128x64x128 = 2.0m, 256x128x256m Parity!)
     //   Models GlobalDistanceFieldUtils.ush:
     //   - Stock RayTraceGlobalDistanceField (optMode=false): Mip3D -> PageTable -> BrickAtlas + CoverageAtlas per step,
     //     6-tap Paged SDF normal gradient (ComputeGlobalDistanceFieldNormal), 2-card Surface Cache blend.
-    //   - Opt RayTraceGlobalDistanceFieldFast (optMode=true): VGPR-cached PageTableCoord (skips Mip & PageTable inside 4^3 brick),
-    //     over-relaxed step, glossy coverage skip (r >= 0.12), 4-tap tetrahedral normal, 1-card Surface Cache.
+    //   - Opt RayTraceGlobalDistanceFieldFast (optMode=true): Mip-gated VGPR-cached PageTableCoord (skips Mip & PageTable inside 4^3 brick),
+    //     cone-scaled over-relaxed step, glossy coverage skip (r >= 0.10), 4-tap tetrahedral normal, 1-card Surface Cache.
     // -------------------------------------------------------------------------
     float samplePagedSDF(vec3 wp, inout float memCost) {
       vec3 uvw = (wp - VOL_MIN) / VOL_SIZE;
-      if (any(lessThan(uvw, vec3(0.004))) || any(greaterThan(uvw, vec3(0.996)))) return 6.3;
+      if (any(lessThan(uvw, vec3(0.004))) || any(greaterThan(uvw, vec3(0.996)))) return 8.4;
       ivec3 pc = clamp(ivec3(floor((wp - VOL_MIN) / BRICK_SZ)), ivec3(0), ivec3(31, 15, 31));
       uint valid = texelFetch(uGlobalSDFPage3D, pc, 0).x;
       memCost += 1.0;
       if (valid != 0u) {
-        return textureLod(uGlobalSDFBrick3D, uvw, 0.0).r * 10.8 - 4.5;
+        return textureLod(uGlobalSDFBrick3D, uvw, 0.0).r * 14.4 - 6.0;
       }
-      return textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 36.0 - 9.0;
+      return textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 48.0 - 12.0;
     }
 
     vec3 traceGlobalSDF(vec3 ro, vec3 rd, float rough, float tStart, float tMax, int maxSteps, bool optMode, float vtrMipBias, out bool outHit, inout float memCost) {
-      float t = max(0.45, tStart);
+      float t = max(0.55, tStart);
+      float coneTan = coneTanFromRough(rough);
       bool hit = false;
       float lastD = 0.0;
       ivec3 cachedPageCoord = ivec3(-999);
       uvec2 cachedPage = uvec2(0u);
 
-      for (int s = 0; s < 56; s++) {
+      for (int s = 0; s < 64; s++) {
         if (s >= maxSteps || t > tMax) break;
         vec3 p = ro + rd * t;
         vec3 uvw = (p - VOL_MIN) / VOL_SIZE;
@@ -2337,12 +2342,12 @@
 
         if (!optMode) {
           // Stock UE 5.6 RayTraceGlobalDistanceField: MipTexture + PageTable + PageAtlas + CoverageAtlas
-          float mipD = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 36.0 - 9.0;
+          float mipD = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 48.0 - 12.0;
           uvec2 page = texelFetch(uGlobalSDFPage3D, pc, 0).xy;
           memCost += 1.5;
           d = mipD;
-          if (page.x != 0u && mipD < 5.7) {
-            d = textureLod(uGlobalSDFBrick3D, uvw, 0.0).r * 10.8 - 4.5;
+          if (page.x != 0u && mipD < 8.0) {
+            d = textureLod(uGlobalSDFBrick3D, uvw, 0.0).r * 14.4 - 6.0;
             memCost += 1.0;
             if (page.y != 0u) {
               cov = textureLod(uGlobalSDFCov3D, uvw, 0.0).r;
@@ -2350,45 +2355,74 @@
             }
           }
         } else {
-          // Opt. Branch RayTraceGlobalDistanceFieldFast: VGPR-cached PageTableCoord inside 4x4x4 brick
-          if (pc != cachedPageCoord) {
-            cachedPageCoord = pc;
-            cachedPage = texelFetch(uGlobalSDFPage3D, pc, 0).xy;
-            memCost += 0.5;
-          }
-          if (cachedPage.x != 0u) {
-            float rawB = textureLod(uGlobalSDFBrick3D, uvw, 0.0).r;
-            memCost += 1.0;
-            if (rawB >= 0.95) {
-              d = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 36.0 - 9.0;
+          // Opt. Branch RayTraceGlobalDistanceFieldFast: Mip-first brick gating + VGPR-cached PageTableCoord
+          float coneRad = t * coneTan;
+          if (pc == cachedPageCoord) {
+            if (cachedPage.x != 0u) {
+              float rawB = textureLod(uGlobalSDFBrick3D, uvw, 0.0).r;
               memCost += 1.0;
-            } else {
-              d = rawB * 10.8 - 4.5;
-              if (cachedPage.y != 0u && rough < 0.12) {
-                cov = textureLod(uGlobalSDFCov3D, uvw, 0.0).r;
+              if (rawB >= 0.95) {
+                d = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 48.0 - 12.0;
                 memCost += 1.0;
+              } else {
+                d = rawB * 14.4 - 6.0;
+                if (cachedPage.y != 0u) {
+                  if (coneRad > 0.5 * VOX_SZ && rough >= 0.10) {
+                    cov = 0.25;
+                  } else {
+                    cov = textureLod(uGlobalSDFCov3D, uvw, 0.0).r;
+                    memCost += 1.0;
+                  }
+                }
               }
+            } else {
+              d = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 48.0 - 12.0;
+              memCost += 1.0;
             }
           } else {
-            d = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 36.0 - 9.0;
+            float mipD = textureLod(uGlobalSDFMip3D, uvw, 0.0).r * 48.0 - 12.0;
             memCost += 1.0;
+            d = mipD;
+            if (mipD < 9.2) {
+              cachedPageCoord = pc;
+              cachedPage = texelFetch(uGlobalSDFPage3D, pc, 0).xy;
+              memCost += 0.5;
+              if (cachedPage.x != 0u) {
+                float rawB = textureLod(uGlobalSDFBrick3D, uvw, 0.0).r;
+                memCost += 1.0;
+                if (rawB < 0.95) {
+                  d = rawB * 14.4 - 6.0;
+                  if (cachedPage.y != 0u) {
+                    if (coneRad > 0.5 * VOX_SZ && rough >= 0.10) {
+                      cov = 0.25;
+                    } else {
+                      cov = textureLod(uGlobalSDFCov3D, uvw, 0.0).r;
+                      memCost += 1.0;
+                    }
+                  }
+                }
+              }
+            }
           }
         }
 
-        if (d < 0.52) {
-          if (cov >= 0.30 || d < 0.22) {
+        if (d < 0.65) {
+          if (cov >= 0.30 || d < 0.24) {
             hit = true;
             lastD = d;
             break;
           }
-          d = max(d, 0.78);
+          d = max(d, 0.95);
         }
-        t += max(optMode ? 0.90 : 0.78, d * (optMode ? 1.12 : 0.76));
+        float cRad = t * coneTan;
+        float stepFactor = optMode ? (1.14 * (1.0 + min(cRad / VOX_SZ, 1.5) * 0.24)) : 0.80;
+        float minStep = optMode ? max(1.05, cRad * 0.20) : 0.92;
+        t += max(minStep, d * stepFactor);
       }
 
       outHit = hit;
       if (!hit) {
-        if (optMode && tMax < 90.0) {
+        if (optMode && tMax < 195.0) {
           ivec2 pg = clamp(ivec2(floor((ro.xz + rd.xz * tMax - PROBE_MIN.xz) / PROBE_STEP + 0.5)), ivec2(0), ivec2(7));
           vec2 puv = (vec2(pg) * 64.0 + 4.0 + octEncode(rd) * 56.0) / 512.0;
           memCost += 0.45;
@@ -2414,23 +2448,23 @@
         sdfN = normalize(vec3(nx, ny, nz) + 1e-4);
       }
 
-      vec3 surfP = hp - sdfN * max(0.0, lastD);
+      vec3 surfP = hp - sdfN * clamp(lastD, -VOX_SZ * 1.25, VOX_SZ);
       if (!optMode) {
         // Stock UE 5.6 multi-card Surface Cache projection blend (2-3 dominant axis cards)
         vec3 tang = normalize(cross(abs(sdfN.y) < 0.9 ? vec3(0,1,0) : vec3(1,0,0), sdfN));
         memCost += 1.0;
-        return 0.65 * sampleVoxelSurface(surfP, 0.15) + 0.35 * sampleVoxelSurface(surfP + tang * 0.38, 0.20);
+        return 0.65 * sampleVoxelSurface(surfP, 0.15) + 0.35 * sampleVoxelSurface(surfP + tang * 0.50, 0.20);
       }
       memCost += 0.45;
       return sampleVoxelSurface(surfP, 0.15 + vtrMipBias);
     }
 
     // -------------------------------------------------------------------------
-    // Kernel B: Hierarchical 24m -> 12m -> 6m -> 1.5m RGBA32UI Bitmask-DDA!
-    //   - .a == 1u: skips entire 24m x 24m x 24m empty macro-cell in 1 fetch!
-    //   - .b == 1u: skips entire 12m x 12m x 12m empty super-brick in 1 fetch!
-    //   - (.x | .y) == 0u: skips 6m x 6m x 6m empty brick in 3 float compares!
-    //   - (.x | .y) != 0u: resolves exact 1.5m sub-voxel hit in registers (0 memory reads, 0 normal taps!)
+    // Kernel B: Hierarchical 32m -> 16m -> 8m -> 2.0m RGBA32UI Bitmask-DDA!
+    //   - .a == 1u: skips entire 32m x 32m x 32m empty macro-cell in 1 fetch!
+    //   - .b == 1u: skips entire 16m x 16m x 16m empty super-brick in 1 fetch!
+    //   - (.x | .y) == 0u: skips 8m x 8m x 8m empty brick in 3 float compares!
+    //   - (.x | .y) != 0u: resolves exact 2.0m sub-voxel hit in registers (0 memory reads, 0 normal taps!)
     // -------------------------------------------------------------------------
     bool traceBitmaskDDA(vec3 ro, vec3 rd, float tStart, float tLimit, out vec3 outHitPos, out float outHitT, inout float memCost) {
       vec3 safeRd = vec3(
@@ -2459,12 +2493,12 @@
       vec3 tDelta = abs(brickSz * invD);
       float tEnter = t0;
 
-      for (int m = 0; m < 14; m++) {
+      for (int m = 0; m < 28; m++) {
         if (tEnter >= t1 || any(lessThan(bIdx, ivec3(0))) || any(greaterThan(bIdx, ivec3(31, 15, 31)))) break;
         uvec4 mask = texelFetch(uBitmask3D, bIdx, 0);
         memCost += 0.32; // L2-resident point integer fetch!
 
-        // O(1) Hierarchical 24m / 12m Empty-Space Macro-Jump (immune to ground-plane grazing stalls!)
+        // O(1) Hierarchical 32m / 16m Empty-Space Macro-Jump (immune to ground-plane grazing stalls!)
         if ((mask.z | mask.w) != 0u) {
           float skipSz = (mask.w != 0u) ? (4.0 * BRICK_SZ) : (2.0 * BRICK_SZ);
           ivec3 cBase  = (mask.w != 0u) ? ((bIdx >> 2) << 2) : ((bIdx >> 1) << 1);
@@ -2518,8 +2552,8 @@
       vec3 accCol = vec3(0.0);
       float accAlpha = 0.0;
 
-      for (int s = 0; s < 6; s++) {
-        if (accAlpha > 0.93 || t > 176.0) break;
+      for (int s = 0; s < 7; s++) {
+        if (accAlpha > 0.93 || t > 230.0) break;
         vec3 p = ro + coneDir * t;
         vec3 uvw = (p - VOL_MIN) / VOL_SIZE;
         if (any(lessThan(uvw, vec3(0.004))) || any(greaterThan(uvw, vec3(0.996)))) break;
@@ -2743,24 +2777,26 @@
       if (algo == 5) {
         if (!sHit) specRad = evalSky(rayDir);
       } else if (algo == 0) {
-        // Stock UE 5.6 Global SDF: 54-step Paged 3D SDF sphere trace + 6-tap Paged SDF normal + 2-card Surface Cache
-        if (!sHit) specRad = traceGlobalSDF(P + N * 0.68, rayDir, rough, hzbT, 188.0, 54, false, 0.0, worldHit, memCost);
+        // Stock UE 5.6 Global SDF: 58-step Paged 3D SDF sphere trace + 6-tap Paged SDF normal + 2-card Surface Cache
+        if (!sHit) specRad = traceGlobalSDF(P + N * 0.85, rayDir, rough, hzbT, 240.0, 58, false, 0.0, worldHit, memCost);
       } else if (algo == 6 || algo == 7 || algo == 8) {
         // Opt. Global SDF (Branch) — Fixed DF=2 (6), VTR + Fix (7), and VTR Raw (8) trace the EXACT same kernel!
         if (!sHit) {
-          float rcMax = (rough >= 0.14) ? mix(48.0, 16.0, clamp((rough - 0.14) / 0.26, 0.0, 1.0)) : 180.0;
-          specRad = traceGlobalSDF(P + N * 0.68, rayDir, rough, hzbT, rcMax, 26, true, vtrMipBias, worldHit, memCost);
+          float rcAlpha = smoothstep(0.16, 0.42, rough);
+          float rcMax = mix(230.0, 26.0, rcAlpha * rcAlpha);
+          specRad = traceGlobalSDF(P + N * 0.85, rayDir, rough, hzbT, rcMax, 48, true, vtrMipBias, worldHit, memCost);
         }
       } else if (algo == 1) {
-        // Cand 1: 100% Warp-Coherent 24m/12m/6m/1.5m RGBA32UI Hierarchical Bitmask-DDA + SHaRC + Temporal ReSTIR!
+        // Cand 1: 100% Warp-Coherent 32m/16m/8m/2.0m RGBA32UI Hierarchical Bitmask-DDA + SHaRC + Temporal ReSTIR!
         if (!sHit) {
-          float sharcMaxT = (rough >= 0.14) ? mix(48.0, 16.0, clamp((rough - 0.14) / 0.26, 0.0, 1.0)) : 180.0;
+          float rcAlpha = smoothstep(0.16, 0.42, rough);
+          float sharcMaxT = mix(230.0, 26.0, rcAlpha * rcAlpha);
           vec3 hitP; float hitT;
-          if (traceBitmaskDDA(P + N * 0.45, rayDir, hzbT, sharcMaxT, hitP, hitT, memCost)) {
+          if (traceBitmaskDDA(P + N * 0.55, rayDir, hzbT, sharcMaxT, hitP, hitT, memCost)) {
             worldHit = true;
             memCost += 0.45;
             specRad = sampleVoxelSurface(hitP, 0.15);
-          } else if (sharcMaxT < 90.0) {
+          } else if (sharcMaxT < 195.0) {
             // SHaRC world hash-grid distant fallback
             ivec2 pg = clamp(ivec2(floor((P.xz + rayDir.xz * sharcMaxT - PROBE_MIN.xz) / PROBE_STEP + 0.5)), ivec2(0), ivec2(7));
             memCost += 0.40;
@@ -2770,11 +2806,11 @@
           }
         }
       } else if (algo == 2) {
-        // Cand 2: Dual 24m/12m/6m/1.5m Bitmask-DDA + 3D Mip-Cone Prefiltering (r < 0.24, incl. r = 0.15!) & 3D AVCT (r >= 0.24)
+        // Cand 2: Dual 32m/16m/8m/2.0m Bitmask-DDA + 3D Mip-Cone Prefiltering (r < 0.24, incl. r = 0.15!) & 3D AVCT (r >= 0.24)
         if (!sHit) {
           if (rough < 0.24) {
             vec3 hitP; float hitT;
-            if (traceBitmaskDDA(P + N * 0.45, offSpecR, hzbT, 180.0, hitP, hitT, memCost)) {
+            if (traceBitmaskDDA(P + N * 0.55, offSpecR, hzbT, 230.0, hitP, hitT, memCost)) {
               worldHit = true;
               float diam = max(VOX_SZ, 2.35 * hitT * coneTanFromRough(rough));
               float mip  = clamp(log2(diam / VOX_SZ), 0.0, 3.8);
@@ -2791,7 +2827,7 @@
               specRad = evalSky(offSpecR);
             }
           } else {
-            specRad = traceVoxelCone3D(P + N * 0.45, offSpecR, rough, hzbT, worldHit, memCost);
+            specRad = traceVoxelCone3D(P + N * 0.65, offSpecR, rough, hzbT, worldHit, memCost);
           }
         }
       } else if (algo == 3) {
