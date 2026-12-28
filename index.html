@@ -484,10 +484,10 @@
       7: {
         name: "VTR + Noise Fix (Opt. Global SDF — Zero-Overhead)",
         short: "VTR + Noise Fix",
-        summary: "Exact UE 5.6 Adaptive / Variable Tracing Rate (2x2 -> 4x2 -> 4x4 -> 8x4 at DF=2) with closed-form 5-op GF(2) inverse active-slot snap (5/5 valid resolve taps, 0 extra fetches), rough-VTR GGX tail trim + footprint mip bias, and VTR-compensated YCoCg temporal clamp [6.25..22 frames].",
-        structures: "Demo: Identical 128x64x128 (2.0m, 256x128x256m) Paged SDF + Decoupled 4x2-aligned Raw Trace Buffer (gl.NEAREST) | 0 extra VRAM.",
-        pipeline: "Equal DF=2: VTR TraceVoxels (early-return skipped slots -> ~40-75% fewer rays!) -> Full-Res GF(2) 5-Tap Resolve + VTR Temporal -> 5-Tap Spatial.",
-        risk: "Zero extra denoiser taps vs Fixed DF=2! Restores ValidTaps from ~1/5 to 5/5 & prevents high-roughness speckle boiling. Switch View to VTR Heatmap to inspect 4x2/4x4/8x4 lattice.",
+        summary: "Exact UE 5.6 Adaptive / Variable Tracing Rate (2x2 -> 4x2 -> 4x4 -> 8x4 at DF=2) with 8x4 warp-coherent 8-slot rank culling (Fix 1), Pass 1 zero-tap quad-derivative edge/silhouette pre-encoding (Fix 2, 0 extra Pass 2 GBuffer fetches), closed-form 5-op GF(2) inverse active-slot snap (5/5 valid resolve taps), GGX tail trim + footprint mip bias, and VTR-compensated YCoCg temporal clamp [6.25..22 frames].",
+        structures: "Demo: Identical 128x64x128 (2.0m, 256x128x256m) Paged SDF + 3x84-byte RGBA8 GBuffer Rough/Edge Pack + 4x2 Rank-Tile Atlas | 0 extra VRAM.",
+        pipeline: "Equal DF=2: Pass 1 Edge Pack -> VTR TraceVoxels (8x4 warp-coherent early-exit, 0 edge fetches!) -> Full-Res GF(2) 5-Tap Resolve + VTR Temporal -> 5-Tap Spatial.",
+        risk: "Zero extra Pass 2 edge taps & zero extra denoiser taps vs Fixed DF=2! Restores ValidTaps from ~1/5 to 5/5 & prevents high-roughness speckle boiling. Switch View to VTR Heatmap to inspect 8x4 warp-coherent lattice & bright edge borders.",
         baseTraceHi: 1.65, baseFiltHi: 2.49, baseCache: 0.06,
         taps3d: 1.62, tapsBM: 0.00, taps2d: 3.36, psnr: 14.92, ssim: 0.566, denoiser: "VTR + GF(2) 5-Tap"
       },
@@ -1944,29 +1944,53 @@
     uniform vec3 uCamRight;
     uniform vec3 uCamUp;
 
+    // Encodes roughness [0.02..0.72] + 2-bit VTR edge code {0: smooth, 1: discontinuity <=Tier 1, 2: sky silhouette Tier 0}
+    // into 3x84-byte RGBA8 bands (bytes 1..251; non-reflective writes 1.0 = byte 255; sky writes 0.0 with linZ >= 255).
+    float encodeGBufRoughEdge(float cRough, int edgeCode) {
+      float q = floor(clamp(cRough * (1.0 / 0.72), 0.0, 1.0) * 82.0 + 0.5);
+      return (float(edgeCode * 84 + 1) + q) * (1.0 / 255.0);
+    }
+
     void main() {
       float asp = uRes.x / uRes.y;
       vec2 ndc = vUV * 2.0 - 1.0;
       vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * asp * TAN_HALF_FOV) + uCamUp * (ndc.y * TAN_HALF_FOV));
 
       Hit prim = traceCity(uCamPos, rd);
-      if (prim.matType == 0) {
+      bool isSky = (prim.matType == 0);
+      vec3 P = uCamPos + rd * prim.t;
+      float linZ = isSky ? 260.0 : dot(P - uCamPos, uCamFwd);
+      bool needsRefl = (!isSky) && (prim.rough < 0.72) && (prim.matType != 4) && (prim.matType != 16);
+      float cRough = needsRefl ? clamp(prim.rough, 0.02, 0.72) : 1.0;
+      vec3 cN = isSky ? vec3(0.0, 1.0, 0.0) : prim.n;
+
+      // Hardware 2x2 quad derivatives in uniform control flow (0 extra Pass 2 GBuffer fetches!)
+      float dSky  = abs(dFdx(isSky ? 1.0 : 0.0)) + abs(dFdy(isSky ? 1.0 : 0.0));
+      float dRefl = abs(dFdx(needsRefl ? 1.0 : 0.0)) + abs(dFdy(needsRefl ? 1.0 : 0.0));
+      float dZ    = (abs(dFdx(linZ)) + abs(dFdy(linZ))) * 2.5;
+      float dR    = (abs(dFdx(cRough)) + abs(dFdy(cRough))) * 2.5;
+      float dN    = (length(dFdx(cN)) + length(dFdy(cN))) * 2.2;
+
+      if (isSky) {
         outLitDepth = vec4(packHDR(evalSky(rd)), packDepth(260.0));
         outNormMat  = vec4(0.5, 1.0, 0.5, 0.0);
         outAlbMet   = vec4(0.0);
         return;
       }
 
-      vec3 P = uCamPos + rd * prim.t;
-      float linZ = dot(P - uCamPos, uCamFwd);
       vec3 direct = prim.emit + evalDirectFast(P, prim.n, prim.albedo, prim.metal);
       float fog = 1.0 - exp(-max(0.0, prim.t - 24.0) * 0.0040);
       direct = mix(direct, evalSky(rd) * 0.95, clamp(fog, 0.0, 0.50));
 
-      bool needsRefl = (prim.rough < 0.72) && (prim.matType != 4) && (prim.matType != 16);
+      float packedRoughW = 1.0;
+      if (needsRefl) {
+        int edgeCode = (dSky > 0.01) ? 2
+          : ((dRefl > 0.01 || dZ / max(0.5, linZ) > 0.10 || dN > 0.34 || dR > 0.18) ? 1 : 0);
+        packedRoughW = encodeGBufRoughEdge(cRough, edgeCode);
+      }
 
       outLitDepth = vec4(packHDR(direct), packDepth(linZ));
-      outNormMat  = vec4(prim.n * 0.5 + 0.5, needsRefl ? clamp(prim.rough, 0.02, 0.72) : 0.99);
+      outNormMat  = vec4(prim.n * 0.5 + 0.5, packedRoughW);
       outAlbMet   = vec4(prim.albedo, prim.metal);
     }`;
 
@@ -1975,6 +1999,20 @@
     // Mirrors Engine/Shaders/Private/Lumen/LumenReflectionCommon.ush
     // -------------------------------------------------------------------------
     const glslVTRCommon = `
+    // Branchless 3-op decode (0 divisions, 0 branches) for Pass 3A / Pass 3B bilateral filters & Fresnel
+    float decodeGBufRough(float rawW) {
+      float b = rawW * 255.0;
+      float band = floor(b * (1.0 / 84.0));
+      return clamp((b - band * 84.0 - 1.0) * (0.72 / 82.0), 0.02, 0.72);
+    }
+
+    float decodeGBufRoughEdge(float rawW, out int edgeCode) {
+      float b = rawW * 255.0;
+      float band = clamp(floor(b * (1.0 / 84.0)), 0.0, 2.0);
+      edgeCode = int(band);
+      return clamp((b - band * 84.0 - 1.0) * (0.72 / 82.0), 0.02, 0.72);
+    }
+
     float computeVTRScore(float rough, float linZ) {
       const float minR = 0.08, invR = 1.0 / (0.35 - 0.08), rMaxTier = 2.2;
       const float minD = 12.0, invD = 1.0 / (75.0 - 12.0), dMaxTier = 2.0;
@@ -1990,41 +2028,28 @@
       return clamp(rAlpha * rMaxTier + dAlpha * dMaxTier, 0.0, maxAllowed);
     }
 
-    float evalProtectedVTRScore(ivec2 fullPix, float rough, float linZ, vec3 N, out bool isEdgeProtected) {
-      float score = computeVTRScore(rough, linZ);
-      isEdgeProtected = false;
-      ivec2 maxPix = ivec2(uRes) - ivec2(1);
-      float minZ = linZ, maxZ = linZ;
-      float minR = rough, maxR = rough;
-      float minDotN = 1.0;
-      bool sparse = false;
-
-      const ivec2 offs[4] = ivec2[4](ivec2(-4, 0), ivec2(4, 0), ivec2(0, -4), ivec2(0, 4));
-      for (int i = 0; i < 4; i++) {
-        ivec2 sp = clamp(fullPix + offs[i], ivec2(0), maxPix);
-        float nZ = unpackDepth(texelFetch(uGBufLitDepth, sp, 0).w);
-        vec4 nNM = texelFetch(uGBufNormMat, sp, 0);
-        if (nZ >= 255.0 || nNM.w > 0.85) {
-          sparse = true;
-        } else {
-          minZ = min(minZ, nZ);
-          maxZ = max(maxZ, nZ);
-          minR = min(minR, nNM.w);
-          maxR = max(maxR, nNM.w);
-          minDotN = min(minDotN, dot(N, normalize(nNM.xyz * 2.0 - 1.0)));
-        }
-      }
-
-      if (sparse) {
+    float applyEncodedVTREdgeProtection(float rawScore, int edgeCode, out bool isEdgeProtected) {
+      if (edgeCode == 2) {
         isEdgeProtected = true;
         return 0.0;
       }
-      float relDepth = (maxZ - minZ) / max(0.5, minZ);
-      if (relDepth > 0.10 || minDotN < 0.88 || (maxR - minR) > 0.18) {
+      if (edgeCode == 1) {
         isEdgeProtected = true;
-        return min(score, 1.0);
+        return min(rawScore, 1.0);
       }
-      return score;
+      isEdgeProtected = false;
+      return rawScore;
+    }
+
+    // Fix 1: 8x4 Atlas-Warp-Coherent 8-Slot Rank Threshold (eliminates intra-warp per-pixel dither divergence!)
+    int computeWarpCoherentKeep8(float vtrScore, ivec2 atlasPix, uint frameIdx) {
+      ivec2 warpId = atlasPix >> ivec2(3, 2);
+      float wDither = fract(52.9829189 * fract(0.06711056 * float(warpId.x) + 0.00583715 * float(warpId.y) + float(frameIdx & 15u) * 0.61803399)) * 0.996;
+      return clamp(int(floor(8.0 * exp2(-vtrScore) + wDither)), 1, 8);
+    }
+
+    int scoreToDisplayTier(float vtrScore) {
+      return (vtrScore < 0.5) ? 0 : ((vtrScore < 1.5) ? 1 : ((vtrScore < 2.5) ? 2 : 3));
     }
 
     uint getVTRFrameXor(uint frameIdx) {
@@ -2044,14 +2069,6 @@
       uint b2 = (lx & 1u) ^ ly;
       uint baseRank = (b2 << 2u) | (b1 << 1u) | b0;
       return baseRank ^ getVTRFrameXor(frameIdx);
-    }
-
-    int selectVTRTier(float score, ivec2 hpix, uint frameIdx) {
-      int lo = int(floor(score));
-      float frac = score - float(lo);
-      if (frac <= 0.001 || lo >= 3) return clamp(lo, 0, 3);
-      float bn = fract(52.9829189 * fract(0.06711056 * float(hpix.x) + 0.00583715 * float(hpix.y) + float(frameIdx & 15u) * 0.61803399));
-      return clamp(lo + (bn < frac ? 1 : 0), 0, 3);
     }
 
     ivec2 getVTRStride(int tier) {
@@ -2654,69 +2671,46 @@
       float linZ = unpackDepth(gLD.w);
 
       // Early-out on sky or matte architectural walls (alpha = 0 flags non-reflective texels!)
-      if (linZ >= 255.0 || gNM.w > 0.85) {
+      if (linZ >= 255.0 || gNM.w > 0.99) {
         fragColor = vec4(0.0, 0.0, 0.0, 0.0);
         return;
       }
 
       int algo = (pUV.x < uSplit) ? uLeftAlgo : uRightAlgo;
-      float rough = gNM.w;
+      int edgeCode = 0;
+      float rough = decodeGBufRoughEdge(gNM.w, edgeCode);
 
-      // Fast SIMD-coherent early-exit for VTR skipped rank tiles BEFORE fetching normals or calling evalProtectedVTRScore!
-      float rawScore = 0.0;
       int vtrTier = 0;
       bool vtrActive = true;
       bool isEdgeProt = false;
       bool isVTRAlgo = (algo == 7 || algo == 8);
-      if (isVTRAlgo && uViewMode != 4) {
-        rawScore = computeVTRScore(rough, linZ);
-        if (rank8 >= 4u && rawScore >= 1.05) {
-          // Edge protection caps score to 1.0 (rank8 < 4u), so Rank8 >= 4 tiles are inactive on dense surfaces!
+      if (isVTRAlgo || uViewMode == 4) {
+        float rawScore = computeVTRScore(rough, linZ);
+        float vtrScore = applyEncodedVTREdgeProtection(rawScore, edgeCode, isEdgeProt);
+        int keep8 = computeWarpCoherentKeep8(vtrScore, atlasPix, uint(uFrame));
+        vtrActive = (rank8 < uint(keep8));
+        vtrTier = scoreToDisplayTier(vtrScore);
+
+        if (uViewMode == 4) {
+          int dispTier = isVTRAlgo ? vtrTier : 0;
+          vec3 tierCol = vtrTierColor(dispTier);
+          if (isVTRAlgo && isEdgeProt) tierCol *= 1.18;
+          bool pip = isVTRAlgo ? vtrActive : (algo != 2 && algo != 3);
+          if (isVTRAlgo && pip) {
+            tierCol = mix(tierCol, vec3(1.0, 0.97, 0.80), 0.72);
+          }
+          fragColor = vec4(packHDR(clamp(tierCol, 0.0, 1.0)), 1.0);
+          return;
+        }
+
+        // Early-return BEFORE normalize(N), HZB, or 3D Global SDF ray-march (0 extra edge fetches!)
+        if (!vtrActive) {
           fragColor = (uViewMode == 3) ? vec4(packHDR(vec3(0.02, 0.06, 0.16)), 1.0) : vec4(0.0, 0.0, 0.0, 0.0);
           return;
         }
       }
 
       vec3 N = normalize(gNM.xyz * 2.0 - 1.0);
-
-      if (isVTRAlgo || uViewMode == 4) {
-        float vtrScore = rawScore;
-        if (uViewMode == 4) {
-          vtrScore = evalProtectedVTRScore(fullPix, rough, linZ, N, isEdgeProt);
-          vtrTier = selectVTRTier(vtrScore, hpix, uint(uFrame));
-          vtrActive = (rank8 < (8u >> uint(vtrTier)));
-        } else if (rank8 == 0u) {
-          // Rank8 == 0 is active across ALL tiers (0..3); skip 8-fetch edge check!
-          vtrTier = selectVTRTier(rawScore, hpix, uint(uFrame));
-          vtrActive = true;
-        } else if (rawScore > 0.05) {
-          vtrScore = evalProtectedVTRScore(fullPix, rough, linZ, N, isEdgeProt);
-          vtrTier = selectVTRTier(vtrScore, hpix, uint(uFrame));
-          vtrActive = (rank8 < (8u >> uint(vtrTier)));
-        }
-      }
-
-      if (uViewMode == 4) {
-        int dispTier = isVTRAlgo ? vtrTier : 0;
-        vec3 tierCol = vtrTierColor(dispTier);
-        if (isVTRAlgo && isEdgeProt) tierCol *= 1.18;
-        bool pip = isVTRAlgo ? vtrActive : (algo != 2 && algo != 3);
-        if (isVTRAlgo && pip) {
-          tierCol = mix(tierCol, vec3(1.0, 0.97, 0.80), 0.72);
-        }
-        fragColor = vec4(packHDR(clamp(tierCol, 0.0, 1.0)), 1.0);
-        return;
-      }
-
-      // Early-return BEFORE any HZB or 3D Global SDF ray-march on skipped VTR slots!
-      if (isVTRAlgo && !vtrActive) {
-        if (uViewMode == 3) {
-          fragColor = vec4(packHDR(vec3(0.02, 0.06, 0.16)), 1.0);
-        } else {
-          fragColor = vec4(0.0, 0.0, 0.0, 0.0);
-        }
-        return;
-      }
 
       float asp = uRes.x / uRes.y;
       vec2 fullUV = (vec2(fullPix) + 0.5) / uRes;
@@ -2928,7 +2922,7 @@
       vec4 gLD = texelFetch(uGBufLitDepth, pix, 0);
       vec4 gNM = texelFetch(uGBufNormMat, pix, 0);
       float linZ = unpackDepth(gLD.w);
-      bool isRefl = (linZ < 255.0 && gNM.w <= 0.85);
+      bool isRefl = (linZ < 255.0 && gNM.w <= 0.99);
       if (!isRefl) {
         fragColor = vec4(0.0);
         return;
@@ -2940,7 +2934,7 @@
       }
 
       int algo = (vUV.x < uSplit) ? uLeftAlgo : uRightAlgo;
-      float r0 = gNM.w;
+      float r0 = decodeGBufRough(gNM.w);
       vec3 n0 = normalize(gNM.xyz * 2.0 - 1.0);
       ivec2 maxFull = ivec2(uRes) - ivec2(1);
 
@@ -2981,7 +2975,7 @@
 
       // Pure-ALU VTR score in Pass 3A (0 extra GBuffer fetches!) + ceil(score) snaps to subset guaranteed active across dithered & edge-protected pixels
       float vtrScore = (algo == 7 || algo == 8) ? computeVTRScore(r0, linZ) : 0.0;
-      int snapTier = (algo == 7) ? clamp(int(ceil(vtrScore - 0.02)), 0, 3) : 0;
+      int snapTier = (algo == 7) ? clamp(int(ceil(vtrScore - 0.001)), 0, 3) : 0;
       ivec2 stride = (algo == 7) ? getVTRStride(snapTier) : ivec2(1, 1);
 
       const ivec2 offs[5] = ivec2[5](
@@ -3012,7 +3006,7 @@
 
         ivec2 spFull = clamp(ivec2((vec2(sp) + 0.5) * (uRes / uHalfRes)), ivec2(0), maxFull);
         vec4 nmi = texelFetch(uGBufNormMat, spFull, 0);
-        float wBilateral = step(0.84, dot(n0, normalize(nmi.xyz * 2.0 - 1.0))) * exp(-abs(r0 - nmi.w) * 9.0);
+        float wBilateral = step(0.84, dot(n0, normalize(nmi.xyz * 2.0 - 1.0))) * exp(-abs(r0 - decodeGBufRough(nmi.w)) * 9.0);
         float w = baseW[k] * ((k == 0) ? max(0.35, wBilateral) : wBilateral);
         if (w <= 0.001) continue;
 
@@ -3139,7 +3133,8 @@
       float linZ = unpackDepth(gLD.w);
       vec3 direct = unpackHDR(gLD.rgb);
       int algo = (vUV.x < uSplit) ? uLeftAlgo : uRightAlgo;
-      bool isRefl = (linZ < 255.0 && gNM.w <= 0.85);
+      bool isRefl = (linZ < 255.0 && gNM.w <= 0.99);
+      float r0 = isRefl ? decodeGBufRough(gNM.w) : 1.0;
 
       if (uViewMode >= 2) {
         if (!isRefl) {
@@ -3157,7 +3152,6 @@
 
       vec3 specRad = vec3(0.0);
       if (isRefl) {
-        float r0 = gNM.w;
         vec3 n0 = normalize(gNM.xyz * 2.0 - 1.0);
         vec4 baseTap = texelFetch(uAccumTex, pix, 0);
         specRad = (baseTap.a > 0.05) ? unpackHDR(baseTap.rgb / max(0.12, baseTap.a)) : vec3(0.0);
@@ -3174,7 +3168,7 @@
               vec2 uvS = clamp(vUV + vec2(float(dx), float(dy)) * hTexel * radScale, vec2(0.002), vec2(0.998));
               vec4 nmi = texture(uGBufNormMat, uvS);
               vec4 tapS = texture(uAccumTex, uvS);
-              float wN = step(0.86, dot(n0, normalize(nmi.xyz * 2.0 - 1.0))) * exp(-abs(r0 - nmi.w) * 9.0) * step(0.15, tapS.a);
+              float wN = step(0.86, dot(n0, normalize(nmi.xyz * 2.0 - 1.0))) * exp(-abs(r0 - decodeGBufRough(nmi.w)) * 9.0) * step(0.15, tapS.a);
               if (wN > 0.001) {
                 acc += unpackHDR(tapS.rgb / max(0.12, tapS.a)) * wN;
                 wSum += wN;
@@ -3198,7 +3192,7 @@
             vec2 uvS = clamp(vUV + offs[k] * hTexel * radScale, vec2(0.002), vec2(0.998));
             vec4 nmi = texture(uGBufNormMat, uvS);
             vec4 tapS = texture(uAccumTex, uvS);
-            float wN = step(0.87, dot(n0, normalize(nmi.xyz * 2.0 - 1.0))) * exp(-abs(r0 - nmi.w) * 10.0) * step(0.15, tapS.a);
+            float wN = step(0.87, dot(n0, normalize(nmi.xyz * 2.0 - 1.0))) * exp(-abs(r0 - decodeGBufRough(nmi.w)) * 10.0) * step(0.15, tapS.a);
             if (wN > 0.001) {
               acc += unpackHDR(tapS.rgb / max(0.12, tapS.a)) * wN;
               wSum += wN;
@@ -3216,7 +3210,6 @@
         c = direct;
         if (isRefl) {
           vec4 gAM = texelFetch(uGBufAlbMet, pix, 0);
-          float r0 = gNM.w;
           vec3 N = normalize(gNM.xyz * 2.0 - 1.0);
           float asp = uRes.x / uRes.y;
           vec2 ndc = vUV * 2.0 - 1.0;
