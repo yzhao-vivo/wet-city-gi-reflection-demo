@@ -261,7 +261,7 @@
             </div>
             <div class="toolbar-group">
               <button id="uniformRoughBtn" title="Toggle between natural puddle roughness variation and an exact uniform roughness sheet across road & sidewalks">Road Rough: Natural Puddles</button>
-              <button id="vtrSweepBtn" class="btn-accent" title="Automatically sweeps r = 0.06, 0.15, 0.22, 0.30, 0.38 comparing Fixed DF=2, VTR Raw, and VTR + Zero-Overhead Noise Fix">Simulate VTR Roughness Sweep</button>
+              <button id="vtrSweepBtn" class="btn-accent" title="Automatically sweeps r = 0.06, 0.15, 0.22, 0.30, 0.38 comparing Fixed DF=2, VTR Raw, and VTR + Zero-Overhead Noise Fix (200-frame average per method)">Simulate VTR Roughness Sweep</button>
             </div>
           </div>
 
@@ -322,7 +322,7 @@
         <div class="card side-card">
           <div class="row-between">
             <span style="font-weight:600">Real-Time Local GPU Profiler</span>
-            <button id="benchAllBtn" class="btn-accent" style="padding:4px 8px;font-size:11px">Benchmark All (Live)</button>
+            <button id="benchAllBtn" class="btn-accent" style="padding:4px 8px;font-size:11px" title="Measures and averages 200 frames (+ 8 warmup frames) for each method; click again while running to stop">Benchmark All (200f)</button>
           </div>
 
           <div class="muted" id="gpuDeviceLabel" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
@@ -361,7 +361,7 @@
 
           <div class="spark-wrap">
             <div class="row-between" style="font-size:10.5px;color:var(--muted)">
-              <span id="sparkTitle">120-Frame Rolling (Green = Refl+Resolve GPU, Cyan = Frame Δt)</span>
+              <span id="sparkTitle">200-Frame Rolling (Green = Refl+Resolve GPU, Cyan = Frame Δt)</span>
               <span id="sparkScale" class="mono">16.7 ms</span>
             </div>
             <canvas id="perfGraph" width="320" height="46"></canvas>
@@ -371,7 +371,7 @@
             <table class="bench-table">
               <thead>
                 <tr>
-                  <th id="benchModeHdr">Equal DF=2 (No HZB)</th>
+                  <th id="benchModeHdr">Equal DF=2 (No HZB, 200f Avg)</th>
                   <th>Trace P2</th>
                   <th>P2+P3</th>
                   <th>vs Opt (P2/Tot)</th>
@@ -389,7 +389,7 @@
             <span id="vtrSweepStatus" class="badge" style="font-size:10px">Click Simulate Sweep</span>
           </div>
           <div class="muted" id="vtrSweepNote" style="font-size:10.8px;line-height:1.35">
-            Sweeps <span class="mono">r = 0.06, 0.15, 0.22, 0.30, 0.38</span> with uniform exact road roughness, comparing <b>Fixed DF=2 Opt. SDF</b> vs <b>VTR Raw</b> vs <b>VTR + GF(2) Snap &amp; Temporal Fix</b>. Click any row to inspect visually.
+            Sweeps <span class="mono">r = 0.06, 0.15, 0.22, 0.30, 0.38</span> with uniform exact road roughness, comparing <b>Fixed DF=2 Opt. SDF</b> vs <b>VTR Raw</b> vs <b>VTR + GF(2) Snap &amp; Temporal Fix</b> (200-frame avg per method). Click any row to inspect visually.
           </div>
           <div id="vtrSweepWrap" style="display:none;overflow-x:auto">
             <table class="bench-table">
@@ -3672,7 +3672,10 @@
     // -------------------------------------------------------------------------
     // Real-Time Performance Profiler
     // -------------------------------------------------------------------------
-    const QUERY_RING_SIZE = 4;
+    const QUERY_RING_SIZE = 32;
+    const PERF_WINDOW = 200;
+    const BENCH_WARMUP_FRAMES = 8;
+    const BENCH_SAMPLE_FRAMES = 200;
     const gpuQueryRing = [];
     if (extTimer) {
       for (let i = 0; i < QUERY_RING_SIZE; i++) {
@@ -3698,13 +3701,42 @@
       cpuP2: 0,
       cpuP3: 0,
       cpuSubmit: 0,
+      winGpuP1: [],
+      winGpuP2: [],
+      winGpuP3: [],
+      winCpuP1: [],
+      winCpuP2: [],
+      winCpuP3: [],
       frameAvg: 16.67,
       frameP95: 16.67,
-      histFrame: new Float32Array(120),
-      histGpu: new Float32Array(120),
+      histFrame: new Float32Array(PERF_WINDOW),
+      histGpu: new Float32Array(PERF_WINDOW),
       histPtr: 0,
       histCount: 0
     };
+
+    function resetLivePerfWindow() {
+      perfStats.winGpuP1.length = 0;
+      perfStats.winGpuP2.length = 0;
+      perfStats.winGpuP3.length = 0;
+      perfStats.winCpuP1.length = 0;
+      perfStats.winCpuP2.length = 0;
+      perfStats.winCpuP3.length = 0;
+      if (typeof recentFrameDts !== "undefined") recentFrameDts.length = 0;
+      perfStats.histPtr = 0;
+      perfStats.histCount = 0;
+      perfStats.hasGpuSample = false;
+      perfStats.gpuP1 = 0;
+      perfStats.gpuP2 = 0;
+      perfStats.gpuP3 = 0;
+      perfStats.gpuReflTot = 0;
+      perfStats.gpuTot = 0;
+    }
+
+    function pushWindowSample(arr, val) {
+      arr.push(val);
+      if (arr.length > PERF_WINDOW) arr.shift();
+    }
 
     function pollCompletedGpuQueries() {
       if (!extTimer) return;
@@ -3721,20 +3753,24 @@
           const m1 = gl.getQueryParameter(slot.q1, gl.QUERY_RESULT) / 1e6;
           const m2 = gl.getQueryParameter(slot.q2, gl.QUERY_RESULT) / 1e6;
           const m3 = gl.getQueryParameter(slot.q3, gl.QUERY_RESULT) / 1e6;
-          const alpha = perfStats.hasGpuSample ? 0.22 : 1.0;
-          perfStats.gpuP1 = perfStats.gpuP1 * (1 - alpha) + m1 * alpha;
-          perfStats.gpuP2 = perfStats.gpuP2 * (1 - alpha) + m2 * alpha;
-          perfStats.gpuP3 = perfStats.gpuP3 * (1 - alpha) + m3 * alpha;
+          pushWindowSample(perfStats.winGpuP1, m1);
+          pushWindowSample(perfStats.winGpuP2, m2);
+          pushWindowSample(perfStats.winGpuP3, m3);
+          perfStats.gpuP1 = avgArr(perfStats.winGpuP1);
+          perfStats.gpuP2 = avgArr(perfStats.winGpuP2);
+          perfStats.gpuP3 = avgArr(perfStats.winGpuP3);
           perfStats.gpuReflTot = perfStats.gpuP2 + perfStats.gpuP3;
           perfStats.gpuTot = perfStats.gpuP1 + perfStats.gpuReflTot;
           perfStats.hasGpuSample = true;
-          if (meta && meta.mode === "bench" && benchSweep.active && meta.step === benchSweep.stepIdx && meta.pf >= 6) {
-            benchSweep.samplesP2.push(m2);
-            benchSweep.samplesRefl.push(m2 + m3);
-            benchSweep.samplesTot.push(m1 + m2 + m3);
-          } else if (meta && meta.mode === "vtr" && vtrSweep.active && meta.pf >= 6) {
+          if (meta && meta.mode === "bench" && benchSweep.active && meta.step === benchSweep.stepIdx && meta.measured) {
+            if (benchSweep.samplesP2.length < BENCH_SAMPLE_FRAMES) {
+              benchSweep.samplesP2.push(m2);
+              benchSweep.samplesRefl.push(m2 + m3);
+              benchSweep.samplesTot.push(m1 + m2 + m3);
+            }
+          } else if (meta && meta.mode === "vtr" && vtrSweep.active && meta.measured) {
             const b = vtrSweep.gpuBuckets[meta.key];
-            if (b) {
+            if (b && b.p2.length < BENCH_SAMPLE_FRAMES) {
               b.p2.push(m2);
               b.p3.push(m3);
             }
@@ -3774,8 +3810,8 @@
         sparkCtx.lineWidth = 1.5;
         sparkCtx.beginPath();
         for (let k = 0; k < n; k++) {
-          const idx = (perfStats.histPtr - n + k + 120) % 120;
-          const x = (k / 119) * w;
+          const idx = (perfStats.histPtr - n + k + PERF_WINDOW) % PERF_WINDOW;
+          const x = (k / (PERF_WINDOW - 1)) * w;
           const y = Math.max(1.5, Math.min(h - 1.5, h - (arr[idx] / maxScale) * (h - 4) - 2));
           if (k === 0) sparkCtx.moveTo(x, y); else sparkCtx.lineTo(x, y);
         }
@@ -3793,18 +3829,19 @@
       phaseFrames: 0,
       savedLeft: 7,
       savedSplit: 0.56,
+      savedTime: 0.0,
       samplesP2: [],
       samplesRefl: [],
       samplesTot: [],
       samplesCpuP2: [],
       samplesCpu: [],
+      samplesCpuTot: [],
       samplesFrame: [],
       results: {}
     };
 
     const ROUGH_SWEEP_STEPS = [0.06, 0.15, 0.22, 0.30, 0.38];
     const VTR_SWEEP_ALGOS = [6, 8, 7]; // Fixed DF=2 Opt. SDF, VTR Raw (Naive), VTR + Noise Fix
-    const VTR_SWEEP_FRAMES = 20;
 
     const vtrSweep = {
       active: false,
@@ -3976,28 +4013,83 @@
       }
       state.leftAlgo = algo;
       state.split = 1.0;
+      state.frame = 0;
       state.accumFrames = 0;
+      document.querySelectorAll(".algo-btn").forEach(b => {
+        b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
+      });
       const totalSteps = ROUGH_SWEEP_STEPS.length * VTR_SWEEP_ALGOS.length;
       const curStep = vtrSweep.roughIdx * VTR_SWEEP_ALGOS.length + vtrSweep.algoIdx + 1;
-      document.getElementById("vtrSweepStatus").textContent = `Running ${curStep}/${totalSteps} (r=${r.toFixed(2)})`;
-      document.getElementById("vtrSweepBtn").textContent = `Sweeping ${curStep}/${totalSteps}...`;
+      document.getElementById("vtrSweepStatus").textContent = `Warmup ${curStep}/${totalSteps} (r=${r.toFixed(2)})`;
+      document.getElementById("vtrSweepBtn").textContent = `Sweep ${curStep}/${totalSteps} (0/${BENCH_SAMPLE_FRAMES}f) ■ Stop`;
       updateTelemetryUI();
+    }
+
+    function restoreVTRSweepState(statusMsg) {
+      vtrSweep.active = false;
+      const s = vtrSweep.saved;
+      if (s) {
+        state.leftAlgo = s.leftAlgo;
+        state.rightAlgo = s.rightAlgo;
+        state.split = s.split;
+        state.carSpeed = s.carSpeed;
+        state.uniformRoadRough = s.uniformRoadRough;
+        state.baseRough = s.baseRough;
+        state.wetness = s.wetness;
+        state.viewMode = s.viewMode;
+        document.getElementById("roughSlider").value = Math.round(s.baseRough * 100);
+        document.getElementById("roughVal").textContent = s.baseRough.toFixed(2);
+        document.getElementById("wetSlider").value = Math.round(s.wetness * 100);
+        document.getElementById("wetVal").textContent = `${Math.round(s.wetness * 100)}%`;
+        document.getElementById("speedSlider").value = Math.round(s.carSpeed * 10);
+        document.getElementById("speedVal").textContent = `${s.carSpeed.toFixed(1)}x`;
+        document.getElementById("viewModeSelect").value = String(s.viewMode);
+        updateUniformRoughBtn();
+        syncRoughPresetButtons();
+        document.querySelectorAll(".algo-btn").forEach(b => {
+          b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
+        });
+        uploadSceneTex(false);
+        state.needsWorldBake = true;
+      }
+      state.accumFrames = 0;
+      document.getElementById("vtrSweepStatus").textContent = statusMsg;
+      document.getElementById("vtrSweepBtn").textContent = "Simulate VTR Roughness Sweep";
+      updateTelemetryUI();
+      renderVTRSweepTable();
     }
 
     function stepVTRSweep(cpuP2, cpuP3) {
       if (!vtrSweep.active) return;
+      const r = ROUGH_SWEEP_STEPS[vtrSweep.roughIdx];
       const algo = VTR_SWEEP_ALGOS[vtrSweep.algoIdx];
       const key = `${vtrSweep.roughIdx}_${algo}`;
       vtrSweep.phaseFrames++;
-      if (vtrSweep.phaseFrames >= 6) {
-        vtrSweep.cpuBuckets[key].p2.push(cpuP2);
-        vtrSweep.cpuBuckets[key].p3.push(cpuP3);
+      const gb = vtrSweep.gpuBuckets[key];
+      const cb = vtrSweep.cpuBuckets[key];
+      if (vtrSweep.phaseFrames > BENCH_WARMUP_FRAMES && cb.p2.length < BENCH_SAMPLE_FRAMES) {
+        cb.p2.push(cpuP2);
+        cb.p3.push(cpuP3);
       }
-      if (vtrSweep.phaseFrames >= VTR_SWEEP_FRAMES) {
+
+      const useGpuQ = Boolean(extTimer && perfStats.hasGpuSample);
+      const curSamples = useGpuQ ? gb.p2.length : cb.p2.length;
+      if (vtrSweep.phaseFrames % 4 === 0 || vtrSweep.phaseFrames === BENCH_WARMUP_FRAMES + 1) {
+        const totalSteps = ROUGH_SWEEP_STEPS.length * VTR_SWEEP_ALGOS.length;
+        const curStep = vtrSweep.roughIdx * VTR_SWEEP_ALGOS.length + vtrSweep.algoIdx + 1;
+        if (vtrSweep.phaseFrames <= BENCH_WARMUP_FRAMES) {
+          document.getElementById("vtrSweepStatus").textContent = `Warmup ${curStep}/${totalSteps} (r=${r.toFixed(2)})`;
+          document.getElementById("vtrSweepBtn").textContent = `Warmup ${curStep}/${totalSteps} ■ Stop`;
+        } else {
+          document.getElementById("vtrSweepStatus").textContent = `Running ${curStep}/${totalSteps} (${curSamples}/${BENCH_SAMPLE_FRAMES}f, r=${r.toFixed(2)})`;
+          document.getElementById("vtrSweepBtn").textContent = `Sweep ${curStep}/${totalSteps} (${curSamples}/${BENCH_SAMPLE_FRAMES}f) ■ Stop`;
+        }
+      }
+
+      const gpuReady = !useGpuQ || gb.p2.length >= BENCH_SAMPLE_FRAMES || vtrSweep.phaseFrames >= BENCH_WARMUP_FRAMES + BENCH_SAMPLE_FRAMES + 16;
+      if (cb.p2.length >= BENCH_SAMPLE_FRAMES && gpuReady) {
         const roi = readRoadROICanvas();
         pollCompletedGpuQueries();
-        const gb = vtrSweep.gpuBuckets[key];
-        const cb = vtrSweep.cpuBuckets[key];
         const p2Ms = (gb && gb.p2.length > 0) ? avgArr(gb.p2) : avgArr(cb.p2);
         const p3Ms = (gb && gb.p3.length > 0) ? avgArr(gb.p3) : avgArr(cb.p3);
 
@@ -4039,35 +4131,7 @@
           vtrSweep.roughIdx++;
         }
         if (vtrSweep.roughIdx >= ROUGH_SWEEP_STEPS.length) {
-          vtrSweep.active = false;
-          const s = vtrSweep.saved;
-          state.leftAlgo = s.leftAlgo;
-          state.rightAlgo = s.rightAlgo;
-          state.split = s.split;
-          state.carSpeed = s.carSpeed;
-          state.uniformRoadRough = s.uniformRoadRough;
-          state.baseRough = s.baseRough;
-          state.wetness = s.wetness;
-          state.viewMode = s.viewMode;
-          document.getElementById("roughSlider").value = Math.round(s.baseRough * 100);
-          document.getElementById("roughVal").textContent = s.baseRough.toFixed(2);
-          document.getElementById("wetSlider").value = Math.round(s.wetness * 100);
-          document.getElementById("wetVal").textContent = `${Math.round(s.wetness * 100)}%`;
-          document.getElementById("speedSlider").value = Math.round(s.carSpeed * 10);
-          document.getElementById("speedVal").textContent = `${s.carSpeed.toFixed(1)}x`;
-          document.getElementById("viewModeSelect").value = String(s.viewMode);
-          updateUniformRoughBtn();
-          syncRoughPresetButtons();
-          document.querySelectorAll(".algo-btn").forEach(b => {
-            b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
-          });
-          uploadSceneTex(false);
-          state.needsWorldBake = true;
-          state.accumFrames = 0;
-          document.getElementById("vtrSweepStatus").textContent = `Done (${ROUGH_SWEEP_STEPS.length} levels, DF=${state.traceDF})`;
-          document.getElementById("vtrSweepBtn").textContent = "Simulate VTR Roughness Sweep";
-          updateTelemetryUI();
-          renderVTRSweepTable();
+          restoreVTRSweepState(`Done (${ROUGH_SWEEP_STEPS.length} levels, ${BENCH_SAMPLE_FRAMES}f avg, DF=${state.traceDF})`);
         } else {
           beginVTRSweepPhase();
         }
@@ -4079,29 +4143,81 @@
       const tbody = document.getElementById("liveBenchBody");
       const hdr = document.getElementById("benchModeHdr");
       const df = state.traceDF || 2;
-      if (hdr) hdr.textContent = `Equal DF=${df} (${state.enableSSR ? "HZB+World" : "No HZB"})`;
-      const ids = (state.enableSSR ? [0, 6, 7, 8, 1, 2, 3, 5] : [0, 6, 7, 8, 1, 2, 3]).filter(id => benchSweep.results[id]);
-      if (!ids.length) return;
+      if (hdr) hdr.textContent = `Equal DF=${df} (${state.enableSSR ? "HZB+World" : "No HZB"}, ${BENCH_SAMPLE_FRAMES}f Avg)`;
+      const orderIds = state.enableSSR ? [0, 6, 7, 8, 1, 2, 3, 5] : [0, 6, 7, 8, 1, 2, 3];
+      const ids = orderIds.filter(id => benchSweep.results[id]);
+      if (!ids.length && !benchSweep.active) return;
       wrap.style.display = "block";
       const optP2  = benchSweep.results[6] ? benchSweep.results[6].traceMs : null;
       const optRef = benchSweep.results[6] ? benchSweep.results[6].reflMs  : null;
-      tbody.innerHTML = ids.map(id => {
+      const rowsHtml = ids.map(id => {
         const r = benchSweep.results[id];
         const vsOptP2  = optP2  ? (optP2  / Math.max(0.01, r.traceMs)).toFixed(2) : null;
         const vsOptTot = optRef ? (optRef / Math.max(0.01, r.reflMs)).toFixed(2)  : null;
         const vsCol    = (vsOptP2 && vsOptTot) ? `${vsOptP2}x / ${vsOptTot}x` : "--";
         const cls = (id === state.leftAlgo) ? ' class="active-row"' : "";
-        return `<tr${cls}>
+        return `<tr${cls} title="200-frame average (${r.frames || BENCH_SAMPLE_FRAMES} samples)">
           <td>${ALGO_INFO[id].short}</td>
           <td>${r.traceMs.toFixed(2)} ms</td>
           <td>${r.reflMs.toFixed(2)} ms</td>
           <td>${vsCol}</td>
         </tr>`;
-      }).join("");
+      });
+      if (benchSweep.active) {
+        const curId = benchSweep.order[benchSweep.stepIdx];
+        const useGpuQ = Boolean(extTimer && perfStats.hasGpuSample);
+        const curSamples = useGpuQ ? benchSweep.samplesP2.length : benchSweep.samplesCpu.length;
+        const progText = benchSweep.phaseFrames <= BENCH_WARMUP_FRAMES ? "Warmup..." : `${curSamples}/${BENCH_SAMPLE_FRAMES}f...`;
+        rowsHtml.push(`<tr class="active-row">
+          <td>${ALGO_INFO[curId].short}</td>
+          <td colspan="3" style="color:var(--accent)">${progText}</td>
+        </tr>`);
+      }
+      tbody.innerHTML = rowsHtml.join("");
+    }
+
+    function beginBenchMethod() {
+      benchSweep.phaseFrames = 0;
+      benchSweep.samplesP2 = [];
+      benchSweep.samplesRefl = [];
+      benchSweep.samplesTot = [];
+      benchSweep.samplesCpuP2 = [];
+      benchSweep.samplesCpu = [];
+      benchSweep.samplesCpuTot = [];
+      benchSweep.samplesFrame = [];
+      state.time = benchSweep.savedTime;
+      state.frame = 0;
+      state.accumFrames = 0;
+      state.leftAlgo = benchSweep.order[benchSweep.stepIdx];
+      if (state.carSpeed > 0.001) uploadSceneTex(true);
+      document.querySelectorAll(".algo-btn").forEach(b => {
+        b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
+      });
+      document.getElementById("benchAllBtn").textContent = `Warmup ${benchSweep.stepIdx + 1}/${benchSweep.order.length} ■ Stop`;
+      updateTelemetryUI();
+    }
+
+    function finishBenchSweep() {
+      benchSweep.active = false;
+      state.leftAlgo = benchSweep.savedLeft;
+      state.split = benchSweep.savedSplit;
+      state.time = benchSweep.savedTime;
+      state.accumFrames = 0;
+      if (state.carSpeed > 0.001) uploadSceneTex(true);
+      document.getElementById("benchAllBtn").textContent = `Benchmark All (${BENCH_SAMPLE_FRAMES}f)`;
+      document.querySelectorAll(".algo-btn").forEach(b => {
+        b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
+      });
+      updateTelemetryUI();
+      renderLiveBenchTable();
     }
 
     document.getElementById("benchAllBtn").addEventListener("click", () => {
-      if (benchSweep.active || vtrSweep.active) return;
+      if (benchSweep.active) {
+        finishBenchSweep();
+        return;
+      }
+      if (vtrSweep.active) return;
       if (state.paused) {
         state.paused = false;
         document.getElementById("pauseBtn").textContent = "Pause";
@@ -4109,25 +4225,20 @@
       benchSweep.order = state.enableSSR ? [0, 6, 7, 8, 1, 2, 3, 5] : [0, 6, 7, 8, 1, 2, 3];
       benchSweep.active = true;
       benchSweep.stepIdx = 0;
-      benchSweep.phaseFrames = 0;
       benchSweep.savedLeft = state.leftAlgo;
       benchSweep.savedSplit = state.split;
-      benchSweep.samplesP2 = [];
-      benchSweep.samplesRefl = [];
-      benchSweep.samplesTot = [];
-      benchSweep.samplesCpuP2 = [];
-      benchSweep.samplesCpu = [];
-      benchSweep.samplesFrame = [];
+      benchSweep.savedTime = state.time;
       benchSweep.results = {};
       state.split = 1.0;
-      state.leftAlgo = benchSweep.order[0];
-      state.accumFrames = 0;
-      document.getElementById("benchAllBtn").textContent = `Testing 1/${benchSweep.order.length}...`;
-      updateTelemetryUI();
+      beginBenchMethod();
     });
 
     document.getElementById("vtrSweepBtn").addEventListener("click", () => {
-      if (vtrSweep.active || benchSweep.active) return;
+      if (vtrSweep.active) {
+        restoreVTRSweepState(`Stopped (${vtrSweep.rows.length}/${ROUGH_SWEEP_STEPS.length} levels)`);
+        return;
+      }
+      if (benchSweep.active) return;
       if (state.paused) {
         state.paused = false;
         document.getElementById("pauseBtn").textContent = "Pause";
@@ -4165,50 +4276,49 @@
     function stepBenchmarkSweep(frameDtMs, cpuP2Ms, cpuReflMs, cpuTotMs) {
       if (!benchSweep.active) return;
       benchSweep.phaseFrames++;
-      if (benchSweep.phaseFrames >= 6) {
+      if (benchSweep.phaseFrames > BENCH_WARMUP_FRAMES && benchSweep.samplesCpu.length < BENCH_SAMPLE_FRAMES) {
         benchSweep.samplesFrame.push(frameDtMs);
         benchSweep.samplesCpuP2.push(cpuP2Ms);
         benchSweep.samplesCpu.push(cpuReflMs);
+        benchSweep.samplesCpuTot.push(cpuTotMs);
       }
-      if (benchSweep.phaseFrames >= 18) {
-        const algoId = benchSweep.order[benchSweep.stepIdx];
-        const p2Gpu   = benchSweep.samplesP2.length   ? avgArr(benchSweep.samplesP2)   : 0;
-        const reflGpu = benchSweep.samplesRefl.length ? avgArr(benchSweep.samplesRefl) : 0;
-        const totGpu  = benchSweep.samplesTot.length  ? avgArr(benchSweep.samplesTot)  : 0;
+
+      const useGpuQ = Boolean(extTimer && perfStats.hasGpuSample);
+      const curSamples = useGpuQ ? benchSweep.samplesP2.length : benchSweep.samplesCpu.length;
+      if (benchSweep.phaseFrames % 4 === 0 || benchSweep.phaseFrames === BENCH_WARMUP_FRAMES + 1) {
+        if (benchSweep.phaseFrames <= BENCH_WARMUP_FRAMES) {
+          document.getElementById("benchAllBtn").textContent = `Warmup ${benchSweep.stepIdx + 1}/${benchSweep.order.length} ■ Stop`;
+        } else {
+          document.getElementById("benchAllBtn").textContent = `Bench ${benchSweep.stepIdx + 1}/${benchSweep.order.length} (${curSamples}/${BENCH_SAMPLE_FRAMES}f) ■ Stop`;
+        }
+        renderLiveBenchTable();
+      }
+
+      const gpuReady = !useGpuQ || benchSweep.samplesP2.length >= BENCH_SAMPLE_FRAMES || benchSweep.phaseFrames >= BENCH_WARMUP_FRAMES + BENCH_SAMPLE_FRAMES + 16;
+      if (benchSweep.samplesCpu.length >= BENCH_SAMPLE_FRAMES && gpuReady) {
+        pollCompletedGpuQueries();
+        const algoId  = benchSweep.order[benchSweep.stepIdx];
+        const useGpuResult = benchSweep.samplesP2.length > 0;
+        const p2Gpu   = useGpuResult ? avgArr(benchSweep.samplesP2)   : 0;
+        const reflGpu = useGpuResult ? avgArr(benchSweep.samplesRefl) : 0;
+        const totGpu  = useGpuResult ? avgArr(benchSweep.samplesTot)  : 0;
         const cpuP2   = avgArr(benchSweep.samplesCpuP2);
         const cpuAvg  = avgArr(benchSweep.samplesCpu);
+        const cpuTot  = avgArr(benchSweep.samplesCpuTot);
         const frmAvg  = avgArr(benchSweep.samplesFrame);
         benchSweep.results[algoId] = {
           traceMs: p2Gpu   > 0.001 ? p2Gpu   : cpuP2,
           reflMs:  reflGpu > 0.001 ? reflGpu : cpuAvg,
-          totMs:   totGpu  > 0.001 ? totGpu  : frmAvg
+          totMs:   totGpu  > 0.001 ? totGpu  : (cpuTot > 0.001 ? cpuTot : frmAvg),
+          frames:  useGpuResult ? benchSweep.samplesP2.length : benchSweep.samplesCpu.length
         };
         renderLiveBenchTable();
 
         benchSweep.stepIdx++;
         if (benchSweep.stepIdx >= benchSweep.order.length) {
-          benchSweep.active = false;
-          state.leftAlgo = benchSweep.savedLeft;
-          state.split = benchSweep.savedSplit;
-          state.accumFrames = 0;
-          document.getElementById("benchAllBtn").textContent = "Benchmark All (Live)";
-          document.querySelectorAll(".algo-btn").forEach(b => {
-            b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
-          });
-          updateTelemetryUI();
-          renderLiveBenchTable();
+          finishBenchSweep();
         } else {
-          benchSweep.phaseFrames = 0;
-          benchSweep.samplesP2 = [];
-          benchSweep.samplesRefl = [];
-          benchSweep.samplesTot = [];
-          benchSweep.samplesCpuP2 = [];
-          benchSweep.samplesCpu = [];
-          benchSweep.samplesFrame = [];
-          state.leftAlgo = benchSweep.order[benchSweep.stepIdx];
-          state.accumFrames = 0;
-          document.getElementById("benchAllBtn").textContent = `Testing ${benchSweep.stepIdx + 1}/${benchSweep.order.length}...`;
-          updateTelemetryUI();
+          beginBenchMethod();
         }
       }
     }
@@ -4345,6 +4455,7 @@
       btn.addEventListener("click", () => {
         state.leftAlgo = parseInt(btn.dataset.algo, 10);
         state.accumFrames = 0;
+        resetLivePerfWindow();
         document.querySelectorAll(".algo-btn").forEach(b => {
           b.classList.toggle("active", parseInt(b.dataset.algo, 10) === state.leftAlgo);
         });
@@ -4412,12 +4523,14 @@
     document.getElementById("resScaleSelect").addEventListener("change", e => {
       state.resScale = parseFloat(e.target.value);
       state.needsResize = true;
+      resetLivePerfWindow();
     });
 
     document.getElementById("traceDfSelect").addEventListener("change", e => {
       state.traceDF = parseInt(e.target.value, 10) || 2;
       state.needsResize = true;
       state.accumFrames = 0;
+      resetLivePerfWindow();
       benchSweep.results = {};
       document.getElementById("liveBenchWrap").style.display = "none";
       updateTelemetryUI();
@@ -4428,6 +4541,7 @@
       e.target.textContent = state.enableSSR ? "HZB Screen: ON" : "HZB Screen: OFF";
       e.target.classList.toggle("active", state.enableSSR);
       state.accumFrames = 0;
+      resetLivePerfWindow();
       benchSweep.results = {};
       document.getElementById("liveBenchWrap").style.display = "none";
       updateTelemetryUI();
@@ -4479,7 +4593,8 @@
         pollCompletedGpuQueries();
 
         if (state.carSpeed > 0.001) {
-          state.time += dt * state.carSpeed;
+          const stepDt = benchSweep.active ? (1.0 / 60.0) : dt;
+          state.time += stepDt * state.carSpeed;
           uploadSceneTex(true);
           if (state.leftAlgo === 4 || state.rightAlgo === 4) state.accumFrames = Math.min(state.accumFrames, 6);
         }
@@ -4492,16 +4607,24 @@
         const dst = 1 - ping;
 
         let qSlot = null;
-        if (extTimer && !gpuQueryRing[queryWriteIdx].pending) {
-          qSlot = gpuQueryRing[queryWriteIdx];
-          queryWriteIdx = (queryWriteIdx + 1) % QUERY_RING_SIZE;
-          if (vtrSweep.active) {
-            const algo = VTR_SWEEP_ALGOS[vtrSweep.algoIdx];
-            qSlot.meta = { mode: "vtr", key: `${vtrSweep.roughIdx}_${algo}`, pf: vtrSweep.phaseFrames + 1 };
-          } else if (benchSweep.active) {
-            qSlot.meta = { mode: "bench", step: benchSweep.stepIdx, pf: benchSweep.phaseFrames + 1 };
-          } else {
-            qSlot.meta = null;
+        if (extTimer) {
+          for (let qAttempt = 0; qAttempt < QUERY_RING_SIZE; qAttempt++) {
+            const idx = (queryWriteIdx + qAttempt) % QUERY_RING_SIZE;
+            if (!gpuQueryRing[idx].pending) {
+              qSlot = gpuQueryRing[idx];
+              queryWriteIdx = (idx + 1) % QUERY_RING_SIZE;
+              break;
+            }
+          }
+          if (qSlot) {
+            if (vtrSweep.active) {
+              const algo = VTR_SWEEP_ALGOS[vtrSweep.algoIdx];
+              qSlot.meta = { mode: "vtr", key: `${vtrSweep.roughIdx}_${algo}`, measured: (vtrSweep.phaseFrames + 1) > BENCH_WARMUP_FRAMES };
+            } else if (benchSweep.active) {
+              qSlot.meta = { mode: "bench", step: benchSweep.stepIdx, measured: (benchSweep.phaseFrames + 1) > BENCH_WARMUP_FRAMES };
+            } else {
+              qSlot.meta = null;
+            }
           }
         }
 
@@ -4655,18 +4778,21 @@
 
         const c1 = tCpu1 - tCpu0, c2 = tCpu2 - tCpu1, c3 = tCpu3 - tCpu2;
         const cpuTot = tCpu3 - tCpu0;
-        perfStats.cpuP1 = perfStats.cpuP1 * 0.82 + c1 * 0.18;
-        perfStats.cpuP2 = perfStats.cpuP2 * 0.82 + c2 * 0.18;
-        perfStats.cpuP3 = perfStats.cpuP3 * 0.82 + c3 * 0.18;
-        perfStats.cpuSubmit = perfStats.cpuSubmit * 0.82 + cpuTot * 0.18;
+        pushWindowSample(perfStats.winCpuP1, c1);
+        pushWindowSample(perfStats.winCpuP2, c2);
+        pushWindowSample(perfStats.winCpuP3, c3);
+        perfStats.cpuP1 = avgArr(perfStats.winCpuP1);
+        perfStats.cpuP2 = avgArr(perfStats.winCpuP2);
+        perfStats.cpuP3 = avgArr(perfStats.winCpuP3);
+        perfStats.cpuSubmit = perfStats.cpuP1 + perfStats.cpuP2 + perfStats.cpuP3;
 
         recentFrameDts.push(rawDtMs);
-        if (recentFrameDts.length > 60) recentFrameDts.shift();
+        if (recentFrameDts.length > PERF_WINDOW) recentFrameDts.shift();
 
         perfStats.histFrame[perfStats.histPtr] = rawDtMs;
         perfStats.histGpu[perfStats.histPtr] = perfStats.hasGpuSample ? perfStats.gpuReflTot : (c2 + c3);
-        perfStats.histPtr = (perfStats.histPtr + 1) % 120;
-        if (perfStats.histCount < 120) perfStats.histCount++;
+        perfStats.histPtr = (perfStats.histPtr + 1) % PERF_WINDOW;
+        if (perfStats.histCount < PERF_WINDOW) perfStats.histCount++;
 
         stepBenchmarkSweep(rawDtMs, c2, c2 + c3, cpuTot);
         stepVTRSweep(c2, c3);
